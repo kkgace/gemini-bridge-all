@@ -20,6 +20,8 @@ projects.json
 *.crt
 deploy/macos/*.plist
 !deploy/macos/*.plist.template
+deploy/linux/*.service
+!deploy/linux/*.service.template
 
 # Extension build outputs & packages
 dist/

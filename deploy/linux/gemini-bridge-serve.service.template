@@ -1,0 +1,16 @@
+[Unit]
+Description=Gemini Bridge Local MCP Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=__GEMINI_BRIDGE_BIN__ serve --port __PORT__ --origin __ORIGIN__
+Environment=HOME=__HOME__
+Environment=LANG=en_US.UTF-8
+Environment=PATH=__PATH__
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

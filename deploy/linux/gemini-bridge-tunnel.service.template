@@ -1,0 +1,13 @@
+[Unit]
+Description=Gemini Bridge SSH Reverse Tunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -N -T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes __SSH_HOST__
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

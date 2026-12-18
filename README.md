@@ -48,11 +48,21 @@
 │   │   └── sni-split-8443.conf.example  # 443 stream SNI 分流 Nginx 配置模板
 │   ├── ssh/
 │   │   └── ssh-config.example           # ~/.ssh/config 反向隧道配置模板
-│   └── macos/
-│       ├── setup-macos-fixed-domain.sh  # macOS 一键安装 + 扩展复制到文稿 + launchd 常驻
-│       ├── manage.sh                    # 日常启停 / 日志 / 公网连通性检查脚本
-│       ├── com.local.gemini-bridge.serve.plist.template
-│       └── com.local.gemini-bridge.tunnel.plist.template
+│   ├── macos/
+│   │   ├── setup-macos-fixed-domain.sh  # macOS 一键安装 + 扩展复制到文稿 + launchd 常驻
+│   │   ├── manage.sh                    # macOS 日常启停 / 日志 / 公网连通性检查脚本
+│   │   ├── com.local.gemini-bridge.serve.plist.template
+│   │   └── com.local.gemini-bridge.tunnel.plist.template
+│   ├── linux/
+│   │   ├── setup-linux-fixed-domain.sh  # Linux 一键安装 + systemd --user 常驻
+│   │   ├── manage.sh                    # Linux 日常启停 / journalctl 日志 / 校验脚本
+│   │   ├── gemini-bridge-serve.service.template
+│   │   └── gemini-bridge-tunnel.service.template
+│   └── windows/
+│       ├── setup-windows-fixed-domain.ps1  # Windows 一键安装 + 任务计划程序断线重连常驻
+│       ├── manage.ps1                   # Windows 日常启停 / 日志 / 校验 / 卸载脚本
+│       ├── run-serve-loop.ps1
+│       └── run-tunnel-loop.ps1
 ├── README.md                 # 本指南
 ├── README.upstream.md        # 上游 v0.2.5 英文文档
 ├── README.zh-CN.md           # 上游 v0.2.5 中文文档
@@ -179,15 +189,61 @@ bash deploy/macos/manage.sh verify https://br-mac.example.com
 
 ---
 
-## 五、其他平台与临时隧道用法
+## 五、Linux 与 Windows 部署（固定域名 + 断线自动重连）
 
-- **Windows 部署**：在 PowerShell 中按 [README.zh-CN.md](README.zh-CN.md) 执行 `scripts/install.ps1 -Desktop -Shortcut`（或 `scripts/bootstrap.ps1`），并使用 `gemini-bridge app` 或 `gemini-bridge serve --port 47645 --origin https://br-win.example.com`。
-- **Linux 部署**：执行 `bash scripts/bootstrap.sh --source-dir .`，配合 `systemd --user` 托管 `gemini-bridge serve` 与 `ssh -N`。
-- **无需自有 VPS 的临时隧道模式**（或 Cloudflare Named Tunnel）：
-  ```bash
-  gemini-bridge tunnel
-  # 或指定 localhost.run：
-  gemini-bridge tunnel --tunnel-provider localhost.run
+VPS Nginx 配置、标准 `443` 端口要求及 Gemini 网页端配对流程与第三节完全一致；**多台电脑共用同一台 VPS 时，请使用不同子域名与端口**（如 Linux 用 `47646`、Windows 用 `47647`）。
+
+### 1. Linux（`systemd --user` 常驻 + 5 秒自动重连）
+
+1. 将私钥放入 `~/.ssh/` 并执行 `chmod 600 ~/.ssh/your-vps-key.pem`，参照 [deploy/ssh/ssh-config.example](deploy/ssh/ssh-config.example) 在 `~/.ssh/config` 配好 `RemoteForward` 并先 `ssh gemini-vps` 测试免密登录。
+2. 一键安装并启动 `systemd --user` 常驻服务：
+   ```bash
+   git clone git@github.com:kkgace/gemini-bridge-all.git
+   cd gemini-bridge-all
+   bash deploy/linux/setup-linux-fixed-domain.sh \
+     --origin https://br-linux.example.com \
+     --ssh-host gemini-vps \
+     --port 47646 \
+     --project /path/to/your/project \
+     --linger
+   ```
+   - `--linger` 会执行 `loginctl enable-linger "$USER"`，保证退出桌面会话后服务仍持续运行。
+   - Chrome 扩展加载目录：`~/Documents/gemini-bridge-extension`（若无 `~/Documents` 则为 `~/.local/share/gemini-bridge/extension/chromium`）。
+3. 日常管理与公网校验：
+   ```bash
+   bash deploy/linux/manage.sh status
+   bash deploy/linux/manage.sh logs
+   bash deploy/linux/manage.sh verify https://br-linux.example.com
+   ```
+
+### 2. Windows（PowerShell + 任务计划程序断线重连）
+
+1. 确保系统已启用 Windows OpenSSH 客户端，在 `%USERPROFILE%\.ssh\config` 配置好 `RemoteForward` 并先手工执行一次 `ssh gemini-vps` 写入 `known_hosts`。
+2. 在普通 PowerShell 中拉取仓库并运行一键部署脚本（如私钥权限过宽导致 `ssh` 报 `UNPROTECTED PRIVATE KEY FILE`，可加 `-FixKeyAcl` 参数自动收紧 ACL）：
+   ```powershell
+   git clone git@github.com:kkgace/gemini-bridge-all.git
+   cd gemini-bridge-all
+   powershell -ExecutionPolicy Bypass -File .\deploy\windows\setup-windows-fixed-domain.ps1 `
+     -Origin https://br-win.example.com `
+     -SshHost gemini-vps `
+     -Port 47647 `
+     -Project D:\workspace\your-project `
+     -FixKeyAcl "$env:USERPROFILE\.ssh\your-vps-key.pem"
+   ```
+   - 脚本会自动安装服务与桌面伴侣、把 Chrome/Edge 扩展复制到 `文档\gemini-bridge-extension`，并创建当前用户级计划任务 **`GeminiBridge-Serve`** 和 **`GeminiBridge-Tunnel`**（开机登录自启、后台无窗口运行、断线 5 秒自动重连）。
+3. 日常管理与公网校验：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\deploy\windows\manage.ps1 status
+   powershell -ExecutionPolicy Bypass -File .\deploy\windows\manage.ps1 logs
+   powershell -ExecutionPolicy Bypass -File .\deploy\windows\manage.ps1 verify https://br-win.example.com
+   ```
+
+### 3. 无需自有 VPS 的临时隧道模式（或 Cloudflare Named Tunnel）
+
+```bash
+gemini-bridge tunnel
+# 或指定 localhost.run：
+gemini-bridge tunnel --tunnel-provider localhost.run
   ```
   Cloudflare Named Tunnel 固定域名配置见 [docs/CLOUDFLARE_NAMED_TUNNEL.md](docs/CLOUDFLARE_NAMED_TUNNEL.md)。
 
