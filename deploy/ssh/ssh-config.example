@@ -1,0 +1,22 @@
+# 将下方配置追加到本机 ~/.ssh/config
+#
+# 重要注意事项（macOS）：
+# 1. 必须使用 RemoteForward（将 VPS 127.0.0.1:47645 映射到本机 127.0.0.1:47645），
+#    切勿写成 LocalForward，否则会占用本机 47645 端口导致 gemini-bridge serve 报 Address already in use。
+# 2. 私钥必须放在 ~/.ssh/ 目录并执行 chmod 600 ~/.ssh/your-vps-key.pem；
+#    不要放在 ~/Downloads/ 或 ~/Documents/ 下，否则 macOS launchd 后台进程会因 TCC 权限拦截报错 Operation not permitted。
+# 3. 多台 Mac 同时连接同一台 VPS 时，请使用不同的远程端口（如第二台改用 RemoteForward 127.0.0.1:47646 127.0.0.1:47646）。
+
+Host gemini-vps
+    HostName <YOUR_VPS_IP_OR_DOMAIN>
+    User ubuntu
+    Port 22
+    IdentityFile ~/.ssh/your-vps-key.pem
+    IdentitiesOnly yes
+    ServerAliveInterval 15
+    ServerAliveCountMax 3
+    TCPKeepAlive yes
+    StrictHostKeyChecking accept-new
+    ExitOnForwardFailure yes
+    Compression yes
+    RemoteForward 127.0.0.1:47645 127.0.0.1:47645
