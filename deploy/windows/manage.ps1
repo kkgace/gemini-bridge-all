@@ -33,8 +33,9 @@ function Stop-BridgeTasksAndProcs {
         }
     }
     $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-        ($_.CommandLine -match 'run-serve-loop\.ps1|run-tunnel-loop\.ps1') -or
-        ($_.Name -eq 'gemini-bridge.exe' -and $_.CommandLine -match '\bserve\b')
+        ($_.CommandLine -match 'run-serve-loop\.ps1|run-tunnel-loop\.ps1|run-bridge-loop\.py') -or
+        ($_.Name -eq 'gemini-bridge.exe' -and $_.CommandLine -match '\bserve\b') -or
+        ($_.Name -eq 'python.exe' -and $_.CommandLine -match 'gemini_bridge\.cli\s+serve')
     }
     foreach ($p in $procs) {
         Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
