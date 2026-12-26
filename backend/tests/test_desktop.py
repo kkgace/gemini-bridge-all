@@ -949,14 +949,14 @@ class DesktopUiTests(unittest.TestCase):
 
 
 class PortFallbackTests(unittest.TestCase):
-    def _make_args(self, port=None):
+    def _make_args(self, port=None, origin="https://example.com"):
         from types import SimpleNamespace
 
         return SimpleNamespace(
             command="serve",
             mode="serve",
             auth="oauth",
-            origin="https://example.com",
+            origin=origin,
             tunnel_token=None,
             port=port,
             no_plugins=True,
@@ -988,14 +988,32 @@ class PortFallbackTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != "GEMINI_BRIDGE_PORT"}, clear=True),
+            patch.dict(os.environ, {k: v for k, v in os.environ.items() if k not in {"GEMINI_BRIDGE_PORT", "GEMINI_BRIDGE_ORIGIN", "GEMINI_BRIDGE_SSH_HOST"}}, clear=True),
             patch("gemini_bridge.cli.socket.socket", return_value=fake_sock),
             patch("gemini_bridge.service.server", return_value=fake_svc) as mock_server,
         ):
-            cli.run(Path(tmp), self._make_args(port=None), on_ready=fake_on_ready)
+            cli.run(Path(tmp), self._make_args(port=None, origin=None), on_ready=fake_on_ready)
             self.assertEqual(bound_ports, [47645, 0])
             self.assertEqual(mock_server.call_args.args[1], 54321)
-            self.assertEqual(ready_info, [("https://example.com", "/mcp")])
+            self.assertEqual(ready_info, [("http://127.0.0.1:54321", "/mcp")])
+
+    def test_fixed_https_origin_does_not_fall_back_to_temporary_port(self):
+        from gemini_bridge import cli
+
+        fake_sock = MagicMock()
+        fake_sock.__enter__.return_value = fake_sock
+        err = OSError(10013, "Permission denied")
+        err.winerror = 10013
+        fake_sock.bind.side_effect = err
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {k: v for k, v in os.environ.items() if k not in {"GEMINI_BRIDGE_PORT", "GEMINI_BRIDGE_ORIGIN", "GEMINI_BRIDGE_SSH_HOST"}}, clear=True),
+            patch("gemini_bridge.cli.socket.socket", return_value=fake_sock),
+        ):
+            with self.assertRaises(OSError):
+                cli.run(Path(tmp), self._make_args(port=None, origin="https://example.com"))
+            self.assertEqual([call.args[0][1] for call in fake_sock.bind.call_args_list], [47645])
 
     def test_explicit_port_blocked_still_raises(self):
         from gemini_bridge import cli

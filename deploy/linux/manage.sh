@@ -3,6 +3,7 @@ set -euo pipefail
 
 SERVE_UNIT="gemini-bridge-serve.service"
 TUNNEL_UNIT="gemini-bridge-tunnel.service"
+HEALTH_UNIT="gemini-bridge-health.service"
 
 usage() {
     cat <<'EOF'
@@ -21,7 +22,7 @@ EOF
 cmd="${1:-}"
 case "$cmd" in
     status)
-        systemctl --user --no-pager --full status "$SERVE_UNIT" "$TUNNEL_UNIT" || true
+        systemctl --user --no-pager --full status "$SERVE_UNIT" "$TUNNEL_UNIT" "$HEALTH_UNIT" || true
         echo "--- Local listeners ---"
         if command -v ss >/dev/null 2>&1; then
             ss -tlnp | grep -E "4764[5-9]|4765[0-5]" || echo "No local listeners on 47645-47655."
@@ -30,21 +31,21 @@ case "$cmd" in
         fi
         ;;
     logs)
-        journalctl --user -u "$SERVE_UNIT" -u "$TUNNEL_UNIT" -n 50 -f
+        journalctl --user -u "$SERVE_UNIT" -u "$TUNNEL_UNIT" -u "$HEALTH_UNIT" -n 50 -f
         ;;
     start)
-        systemctl --user start "$SERVE_UNIT" "$TUNNEL_UNIT"
+        systemctl --user start "$SERVE_UNIT" "$TUNNEL_UNIT" "$HEALTH_UNIT"
         sleep 2
-        systemctl --user --no-pager status "$SERVE_UNIT" "$TUNNEL_UNIT" || true
+        systemctl --user --no-pager status "$SERVE_UNIT" "$TUNNEL_UNIT" "$HEALTH_UNIT" || true
         ;;
     stop)
-        systemctl --user stop "$TUNNEL_UNIT" "$SERVE_UNIT"
-        echo "Stopped $SERVE_UNIT and $TUNNEL_UNIT."
+        systemctl --user stop "$HEALTH_UNIT" "$TUNNEL_UNIT" "$SERVE_UNIT"
+        echo "Stopped $SERVE_UNIT, $TUNNEL_UNIT, and $HEALTH_UNIT."
         ;;
     restart)
-        systemctl --user restart "$SERVE_UNIT" "$TUNNEL_UNIT"
+        systemctl --user restart "$SERVE_UNIT" "$TUNNEL_UNIT" "$HEALTH_UNIT"
         sleep 2
-        systemctl --user --no-pager status "$SERVE_UNIT" "$TUNNEL_UNIT" || true
+        systemctl --user --no-pager status "$SERVE_UNIT" "$TUNNEL_UNIT" "$HEALTH_UNIT" || true
         ;;
     verify)
         ORIGIN="${2:-}"

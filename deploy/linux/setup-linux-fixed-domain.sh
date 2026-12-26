@@ -62,6 +62,7 @@ done
 [[ "$ORIGIN" == https://* ]] || { echo "--origin must start with https:// (got: $ORIGIN)" >&2; exit 1; }
 [[ -n "$SSH_HOST" ]] || { echo "Missing required --ssh-host." >&2; usage >&2; exit 1; }
 [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "--port must be a number (got: $PORT)" >&2; exit 1; }
+(( PORT >= 1024 && PORT <= 65535 )) || { echo "--port must be between 1024 and 65535 (got: $PORT)" >&2; exit 1; }
 
 if [[ -n "$PROJECT_DIR" && ! -d "$PROJECT_DIR" ]]; then
     echo "Project directory does not exist: $PROJECT_DIR" >&2
@@ -84,6 +85,11 @@ bash "$REPO_ROOT/scripts/bootstrap.sh" "${BOOTSTRAP_ARGS[@]}"
 
 GEMINI_BRIDGE_BIN="$INSTALL_DIR/venv/bin/gemini-bridge"
 [[ -x "$GEMINI_BRIDGE_BIN" ]] || { echo "Missing gemini-bridge binary at $GEMINI_BRIDGE_BIN" >&2; exit 1; }
+"$INSTALL_DIR/venv/bin/python" - "$PORT" "$SSH_HOST" <<'PY'
+import sys
+from gemini_bridge.fixed_domain import require_forward_port
+require_forward_port(int(sys.argv[1]), sys.argv[2])
+PY
 
 # 2. Copy unpacked Chromium extension to ~/Documents/gemini-bridge-extension if ~/Documents exists
 EXT_SRC="$INSTALL_DIR/extension/chromium"
@@ -108,17 +114,24 @@ mkdir -p "$USER_SYSTEMD_DIR"
 
 SERVE_UNIT="$USER_SYSTEMD_DIR/gemini-bridge-serve.service"
 TUNNEL_UNIT="$USER_SYSTEMD_DIR/gemini-bridge-tunnel.service"
+HEALTH_UNIT="$USER_SYSTEMD_DIR/gemini-bridge-health.service"
 DEFAULT_PATH="$BIN_DIR:$HOME/.npm-global/bin:/usr/local/bin:/usr/bin:/bin"
+STATE_LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/gemini-bridge/logs"
+mkdir -p "$STATE_LOG_DIR"
+TUNNEL_LOG="$STATE_LOG_DIR/tunnel.log"
+HEALTH_LOG="$STATE_LOG_DIR/health.log"
+HEALTH_STATUS="$STATE_LOG_DIR/health-status.json"
 
 python3 - "$SCRIPT_DIR/gemini-bridge-serve.service.template" "$SERVE_UNIT" \
-    "$GEMINI_BRIDGE_BIN" "$PORT" "$ORIGIN" "$HOME" "$DEFAULT_PATH" <<'PY'
+    "$GEMINI_BRIDGE_BIN" "$PORT" "$ORIGIN" "$SSH_HOST" "$HOME" "$DEFAULT_PATH" <<'PY'
 import pathlib, sys
-src, dst, bin_path, port, origin, home, path_env = sys.argv[1:8]
+src, dst, bin_path, port, origin, ssh_host, home, path_env = sys.argv[1:9]
 text = pathlib.Path(src).read_text(encoding="utf-8")
 for k, v in (
     ("__GEMINI_BRIDGE_BIN__", bin_path),
     ("__PORT__", port),
     ("__ORIGIN__", origin),
+    ("__SSH_HOST__", ssh_host),
     ("__HOME__", home),
     ("__PATH__", path_env),
 ):
@@ -127,17 +140,41 @@ pathlib.Path(dst).write_text(text, encoding="utf-8")
 PY
 
 python3 - "$SCRIPT_DIR/gemini-bridge-tunnel.service.template" "$TUNNEL_UNIT" \
-    "$SSH_HOST" <<'PY'
+    "$GEMINI_BRIDGE_BIN" "$SSH_HOST" "$TUNNEL_LOG" <<'PY'
 import pathlib, sys
-src, dst, ssh_host = sys.argv[1:4]
+src, dst, bin_path, ssh_host, tunnel_log = sys.argv[1:6]
 text = pathlib.Path(src).read_text(encoding="utf-8")
-text = text.replace("__SSH_HOST__", ssh_host)
+for k, v in (
+    ("__GEMINI_BRIDGE_BIN__", bin_path),
+    ("__SSH_HOST__", ssh_host),
+    ("__TUNNEL_LOG__", tunnel_log),
+):
+    text = text.replace(k, v)
+pathlib.Path(dst).write_text(text, encoding="utf-8")
+PY
+
+python3 - "$SCRIPT_DIR/gemini-bridge-health.service.template" "$HEALTH_UNIT" \
+    "$GEMINI_BRIDGE_BIN" "$PORT" "$ORIGIN" "$SSH_HOST" "$HOME" "$DEFAULT_PATH" "$HEALTH_LOG" "$HEALTH_STATUS" <<'PY'
+import pathlib, sys
+src, dst, bin_path, port, origin, ssh_host, home, path_env, health_log, health_status = sys.argv[1:11]
+text = pathlib.Path(src).read_text(encoding="utf-8")
+for k, v in (
+    ("__GEMINI_BRIDGE_BIN__", bin_path),
+    ("__PORT__", port),
+    ("__ORIGIN__", origin),
+    ("__SSH_HOST__", ssh_host),
+    ("__HOME__", home),
+    ("__PATH__", path_env),
+    ("__HEALTH_LOG__", health_log),
+    ("__HEALTH_STATUS__", health_status),
+):
+    text = text.replace(k, v)
 pathlib.Path(dst).write_text(text, encoding="utf-8")
 PY
 
 # 5. Reload and start user systemd units
 systemctl --user daemon-reload
-systemctl --user enable --now gemini-bridge-serve.service gemini-bridge-tunnel.service
+systemctl --user enable --now gemini-bridge-serve.service gemini-bridge-tunnel.service gemini-bridge-health.service
 
 if $ENABLE_LINGER; then
     if command -v loginctl >/dev/null 2>&1; then
@@ -149,7 +186,7 @@ fi
 
 sleep 2
 log "Current systemd user service status:"
-systemctl --user --no-pager --full status gemini-bridge-serve.service gemini-bridge-tunnel.service || true
+systemctl --user --no-pager --full status gemini-bridge-serve.service gemini-bridge-tunnel.service gemini-bridge-health.service || true
 
 printf '\n============================================================\n'
 printf '  Gemini Bridge fixed-domain setup complete (Linux)!\n'

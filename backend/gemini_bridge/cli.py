@@ -22,6 +22,7 @@ from pathlib import Path
 from . import __version__
 from .i18n import t
 from .reply_cli import add_reply_arguments, submit_reply
+from .fixed_domain import format_cli_error, is_https_origin, require_forward_port
 from .settings import port_number, read_json, state_dir, state_lock, validate_origin, write_json
 
 EMPTY = {"default": None, "projects": {}}
@@ -887,6 +888,12 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
     if auth_mode not in ("oauth", "secret-url"):
         raise ValueError(f"Unsupported auth mode: {auth_mode!r}")
     port = port_number(args.port)
+    origin_arg = getattr(args, "origin", None) or os.environ.get("GEMINI_BRIDGE_ORIGIN")
+    token_arg = getattr(args, "tunnel_token", None) or os.environ.get("GEMINI_BRIDGE_TUNNEL_TOKEN")
+    ssh_host = getattr(args, "ssh_host", None) or os.environ.get("GEMINI_BRIDGE_SSH_HOST")
+    fixed_https = is_https_origin(origin_arg)
+    if ssh_host and (fixed_https or run_mode == "serve"):
+        require_forward_port(port, ssh_host)
     with state_lock(directory), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         if not (directory / "projects.json").exists():
             init(directory)
@@ -894,7 +901,14 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
         listener.setsockopt(socket.SOL_SOCKET, option, 1)
         bind_deadline = time.monotonic() + 3.0
         explicit_port = args.port is not None or bool(os.environ.get("GEMINI_BRIDGE_PORT"))
-        can_fallback = not explicit_port and external_tunnel is None
+        # Temporary tunnels may pick a free port; a fixed HTTPS origin cannot, because
+        # SSH RemoteForward and the reverse-proxy upstream stay on the configured port.
+        can_fallback = (
+            not explicit_port
+            and external_tunnel is None
+            and not fixed_https
+            and not token_arg
+        )
         while True:
             try:
                 listener.bind(("127.0.0.1", port))
@@ -1033,6 +1047,19 @@ def main(argv=None):
     reply = commands.add_parser("reply", help="Send a local agent report to the dispatching chat")
     add_reply_arguments(reply)
     reply.add_argument("--state-dir", type=Path, help="State directory of the dispatching Bridge")
+    health = commands.add_parser("health", help="Check local /healthz, process liveness, and public /mcp")
+    health.add_argument("--origin", help="Public HTTPS origin; defaults to runtime.json")
+    health.add_argument("--port", type=int, help="Expected local serve port")
+    health.add_argument("--ssh-host", help="SSH host alias used by the reverse tunnel")
+    health.add_argument("--state-dir", type=Path, help="Override the Bridge state directory")
+    health.add_argument("--supervise", action="store_true", help="Keep watching and restart the failed side")
+    health.add_argument("--interval", type=float, default=15.0, help="Supervision interval in seconds")
+    health.add_argument("--log-file", type=Path, help="Append plain-text health decisions to this file")
+    health.add_argument("--status-file", type=Path, help="Write the latest health snapshot JSON here")
+    health.add_argument("--once", action="store_true", help="Run a single supervision cycle")
+    ssh_tunnel = commands.add_parser("ssh-tunnel", help="Keep an SSH reverse tunnel connected with backoff")
+    ssh_tunnel.add_argument("--ssh-host", required=True, help="Host alias in ~/.ssh/config with RemoteForward")
+    ssh_tunnel.add_argument("--log-file", type=Path, required=True, help="Plain-text tunnel log path")
     commands.add_parser("init", help="Initialize local state")
     add = commands.add_parser("add", help="Register a trusted project directory")
     add.add_argument("path", type=Path)
@@ -1061,6 +1088,7 @@ def main(argv=None):
         selected.add_argument("--plugin", action="append", help="Enable only the named installed plugins")
         serve.add_argument("--enable-power", action="store_true", help="Enable the optional Linux logind tools")
         serve.add_argument("--origin", help="Public HTTPS origin for reverse proxy or Cloudflare Named Tunnel")
+        serve.add_argument("--ssh-host", help="SSH host alias whose RemoteForward must match --port in fixed-domain mode")
         serve.add_argument(
             "--auth",
             choices=("oauth", "secret-url"),
@@ -1135,6 +1163,33 @@ def main(argv=None):
                 run(directory, args)
             finally:
                 signal.signal(signal.SIGTERM, prior)
+        elif args.command == "health":
+            from .health import default_status_path, joint_snapshot, probe_public, run_supervisor
+
+            directory = args.state_dir.expanduser().resolve() if args.state_dir else directory
+            runtime = read_json(directory / "runtime.json", {})
+            origin = args.origin or (runtime.get("origin") if isinstance(runtime, dict) else None)
+            port = args.port or (runtime.get("port") if isinstance(runtime, dict) else None) or port_number(None)
+            ssh_host = args.ssh_host or os.environ.get("GEMINI_BRIDGE_SSH_HOST")
+            log_file = args.log_file
+            status_file = args.status_file or default_status_path(directory)
+            if args.supervise:
+                run_supervisor(
+                    directory, origin, int(port), ssh_host,
+                    log_file=log_file, status_file=status_file,
+                    interval=max(1.0, float(args.interval)), once=args.once,
+                )
+            else:
+                snapshot = joint_snapshot(directory, origin, int(port), ssh_host)
+                if origin and not snapshot["public"].get("ok"):
+                    snapshot["public"] = probe_public(origin)
+                print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+                if not snapshot["local"].get("ok") or (origin and not snapshot["public"].get("ok")):
+                    raise ValueError(snapshot["local"].get("reason") or snapshot["public"].get("reason") or "unhealthy")
+        elif args.command == "ssh-tunnel":
+            from .ssh_tunnel import run_ssh_tunnel_loop
+
+            run_ssh_tunnel_loop(args.ssh_host, args.log_file)
         else:
             with state_lock(directory):
                 if args.command == "init":
@@ -1142,7 +1197,7 @@ def main(argv=None):
                 else:
                     print(edit_projects(directory, args))
     except (ValueError, OSError) as exc:
-        parser.exit(1, f"gemini-bridge: {exc}\n")
+        parser.exit(1, f"gemini-bridge: {format_cli_error(exc)}\n")
     except KeyboardInterrupt:
         parser.exit(130)
 

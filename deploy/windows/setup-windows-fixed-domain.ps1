@@ -40,8 +40,43 @@ $Origin = $Origin.Trim().TrimEnd('/')
 if ($Origin -notmatch '^https://') {
     throw "-Origin must start with https:// (got: $Origin)"
 }
-if ($Port -lt 1 -or $Port -gt 65535) {
-    throw "-Port must be between 1 and 65535 (got: $Port)"
+if ($Port -lt 1024 -or $Port -gt 65535) {
+    throw "-Port must be between 1024 and 65535 (got: $Port)"
+}
+
+function Get-SshRemoteForwards([string]$Alias) {
+    $sshExe = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    if (!(Test-Path -LiteralPath $sshExe)) { $sshExe = 'ssh.exe' }
+    $dump = & $sshExe -G $Alias 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        throw "ssh -G $Alias failed; fix %USERPROFILE%\.ssh\config before setup."
+    }
+    $forwards = @()
+    foreach ($line in $dump) {
+        if ($line -match '^remoteforward\s+(.+)$') {
+            $forwards += $Matches[1].Trim()
+        }
+    }
+    return $forwards
+}
+
+$remoteForwards = @(Get-SshRemoteForwards $SshHost)
+if (!$remoteForwards.Count) {
+    throw "SSH host '$SshHost' has no RemoteForward. Expected RemoteForward 127.0.0.1:${Port} 127.0.0.1:${Port}."
+}
+$matchedForward = $false
+foreach ($spec in $remoteForwards) {
+    if ($spec -match "(?:^|:)(\d+)\s+\S+:(\d+)$") {
+        $remotePort = [int]$Matches[1]
+        $localPort = [int]$Matches[2]
+        if ($localPort -eq $Port -and $remotePort -eq $Port) { $matchedForward = $true }
+        elseif ($localPort -eq $Port -or $remotePort -eq $Port) {
+            throw "Port $Port does not match SSH RemoteForward '$spec' on host '$SshHost'."
+        }
+    }
+}
+if (!$matchedForward) {
+    throw "Port $Port does not match any SSH RemoteForward on host '$SshHost': $($remoteForwards -join ', ')"
 }
 if ($Project -and !(Test-Path -LiteralPath $Project -PathType Container)) {
     throw "Project directory does not exist: $Project"
@@ -126,11 +161,16 @@ New-Item -ItemType Directory -Force -Path $runtimeScriptsDir, $logsDir | Out-Nul
 
 $serveLoopDst = Join-Path $runtimeScriptsDir 'run-serve-loop.ps1'
 $tunnelLoopDst = Join-Path $runtimeScriptsDir 'run-tunnel-loop.ps1'
+$healthLoopDst = Join-Path $runtimeScriptsDir 'run-health-loop.ps1'
+Copy-Item -LiteralPath (Join-Path $scriptDir 'loop-common.ps1') -Destination (Join-Path $runtimeScriptsDir 'loop-common.ps1') -Force
 Copy-Item -LiteralPath (Join-Path $scriptDir 'run-serve-loop.ps1') -Destination $serveLoopDst -Force
 Copy-Item -LiteralPath (Join-Path $scriptDir 'run-tunnel-loop.ps1') -Destination $tunnelLoopDst -Force
+Copy-Item -LiteralPath (Join-Path $scriptDir 'run-health-loop.ps1') -Destination $healthLoopDst -Force
 
 $serveLog = Join-Path $logsDir 'serve.log'
 $tunnelLog = Join-Path $logsDir 'tunnel.log'
+$healthLog = Join-Path $logsDir 'health.log'
+$healthStatus = Join-Path $logsDir 'health-status.json'
 $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 if (!(Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
 
@@ -155,14 +195,16 @@ function Register-BridgeTask([string]$TaskName, [string]$ArgumentString) {
     Start-ScheduledTask -TaskName $TaskName
 }
 
-$serveArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$serveLoopDst`" -BridgeExe `"$bridgeExe`" -Port $Port -Origin `"$Origin`" -LogFile `"$serveLog`""
+$serveArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$serveLoopDst`" -BridgeExe `"$bridgeExe`" -Port $Port -Origin `"$Origin`" -SshHost `"$SshHost`" -LogFile `"$serveLog`""
 $tunnelArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$tunnelLoopDst`" -SshHost `"$SshHost`" -LogFile `"$tunnelLog`""
+$healthArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$healthLoopDst`" -BridgeExe `"$bridgeExe`" -Port $Port -Origin `"$Origin`" -SshHost `"$SshHost`" -LogFile `"$healthLog`" -StatusFile `"$healthStatus`""
 
 Register-BridgeTask -TaskName 'GeminiBridge-Serve' -ArgumentString $serveArgs
 Register-BridgeTask -TaskName 'GeminiBridge-Tunnel' -ArgumentString $tunnelArgs
+Register-BridgeTask -TaskName 'GeminiBridge-Health' -ArgumentString $healthArgs
 
 Start-Sleep -Seconds 3
-Get-ScheduledTask -TaskName 'GeminiBridge-Serve', 'GeminiBridge-Tunnel' | Format-Table TaskName, State -AutoSize
+Get-ScheduledTask -TaskName 'GeminiBridge-Serve', 'GeminiBridge-Tunnel', 'GeminiBridge-Health' | Format-Table TaskName, State -AutoSize
 
 Write-Host ''
 Write-Host '============================================================' -ForegroundColor Green

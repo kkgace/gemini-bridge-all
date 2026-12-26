@@ -52,17 +52,21 @@
 │   │   ├── setup-macos-fixed-domain.sh  # macOS 一键安装 + 扩展复制到文稿 + launchd 常驻
 │   │   ├── manage.sh                    # macOS 日常启停 / 日志 / 公网连通性检查脚本
 │   │   ├── com.local.gemini-bridge.serve.plist.template
-│   │   └── com.local.gemini-bridge.tunnel.plist.template
+│   │   ├── com.local.gemini-bridge.tunnel.plist.template
+│   │   └── com.local.gemini-bridge.health.plist.template
 │   ├── linux/
 │   │   ├── setup-linux-fixed-domain.sh  # Linux 一键安装 + systemd --user 常驻
 │   │   ├── manage.sh                    # Linux 日常启停 / journalctl 日志 / 校验脚本
 │   │   ├── gemini-bridge-serve.service.template
-│   │   └── gemini-bridge-tunnel.service.template
+│   │   ├── gemini-bridge-tunnel.service.template
+│   │   └── gemini-bridge-health.service.template
 │   └── windows/
 │       ├── setup-windows-fixed-domain.ps1  # Windows 一键安装 + 任务计划程序断线重连常驻
 │       ├── manage.ps1                   # Windows 日常启停 / 日志 / 校验 / 卸载脚本
+│       ├── loop-common.ps1
 │       ├── run-serve-loop.ps1
-│       └── run-tunnel-loop.ps1
+│       ├── run-tunnel-loop.ps1
+│       └── run-health-loop.ps1
 ├── README.md                 # 本指南
 ├── README.upstream.md        # 上游 v0.2.5 英文文档
 ├── README.zh-CN.md           # 上游 v0.2.5 中文文档
@@ -142,7 +146,7 @@ bash deploy/macos/setup-macos-fixed-domain.sh \
 > 1. 调用 `scripts/bootstrap.sh --source-dir` 从网络在线拉取 `uv` / Python 3.12 依赖并安装 `gemini-bridge`（不入库任何第三方包）。
 > 2. 注册 Chrome Native Messaging Host（若本机无权限写入 Microsoft Edge 目录会安全跳过并保留 Chrome 配置）。
 > 3. 把解压版 Chrome 扩展同步一份到 `~/Documents/gemini-bridge-extension`，方便选择加载。
-> 4. 生成并启动两个 macOS `launchd` 服务（`KeepAlive = true`，断线、休眠唤醒或开机后 **5 秒内自动拉起重连**）。
+> 4. 生成并启动三个 macOS `launchd` 服务（serve、SSH 反向隧道、联合健康监督）。隧道在 `remote port forwarding failed` 时按 5s、10s、20s… 指数退避，最长 300 秒；健康监督同时检查本地 `/healthz`（带 nonce）、进程存活和公网 `/mcp` 的 401/`WWW-Authenticate`，失败时重启对应一侧并写下原因。
 
 安装完成后可立即验证公网端点：
 ```bash
@@ -230,7 +234,7 @@ VPS Nginx 配置、标准 `443` 端口要求及 Gemini 网页端配对流程与�
      -Project D:\workspace\your-project `
      -FixKeyAcl "$env:USERPROFILE\.ssh\your-vps-key.pem"
    ```
-   - 脚本会自动安装服务与桌面伴侣、把 Chrome/Edge 扩展复制到 `文档\gemini-bridge-extension`，并创建当前用户级计划任务 **`GeminiBridge-Serve`** 和 **`GeminiBridge-Tunnel`**（开机登录自启、后台无窗口运行、断线 5 秒自动重连）。
+   - 脚本会核对 `-Port` 与 `ssh -G` 的 `RemoteForward` 是否一致，安装服务与桌面伴侣、把 Chrome/Edge 扩展复制到 `文档\gemini-bridge-extension`，并创建当前用户级计划任务 **`GeminiBridge-Serve`**、**`GeminiBridge-Tunnel`** 和 **`GeminiBridge-Health`**。循环日志为纯文本，并区分端口冲突、锁冲突、非法 origin 和解释器缺失。隧道在远端转发失败时指数退避，而不是固定 5 秒重试。
 3. 日常管理与公网校验：
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\deploy\windows\manage.ps1 status
@@ -294,6 +298,7 @@ gemini-bridge remove <project-name>
 | 现象 | 原因 | 解决方法 |
 | :--- | :--- | :--- |
 | `gemini-bridge serve` 报错 `[Errno 48] Address already in use` | `~/.ssh/config` 误写成了 `LocalForward` 占用本机端口 | 改为 `RemoteForward 127.0.0.1:47645 127.0.0.1:47645`，清理旧 `ssh` 进程（若曾 `Ctrl+Z` 挂起需 `kill -9`） |
+| 隧道日志反复出现 `remote port forwarding failed` | VPS 上旧 SSH 会话仍占用 `127.0.0.1:<port>` | 客户端会指数退避重连。需要人工回收时，先在 VPS 上确认监听进程属于这条 Gemini Bridge 转发，再结束该会话；这是可选运维步骤，循环脚本不会自动杀远端监听 |
 | `launchd` 日志报 `Load key ... Operation not permitted` | macOS TCC 限制后台进程读取 `~/Downloads/` 或 `~/Documents/` | 将私钥移入 `~/.ssh/` 并执行 `chmod 600` |
 | 添加 MCP 提示「此网址似乎不是有效的 MCP 服务器」或弹出要求填客户 ID/密钥 | 多为链路丢包超时导致 4 步 OAuth 握手失败，或 Nginx 未关闭缓冲 | 不需要手填 Client ID/Secret；检查 Mac ↔ VPS 链路稳定性、确认 Nginx 已设 `proxy_buffering off;` 并使用标准 `443` 端口 |
 | 非 443 端口（如 `:8443`）无法接入 | Google Custom Connected Apps 仅允许标准 `443` 端口 | 使用 Nginx 在 `443` 上按 `server_name`（或 `stream` SNI）多域名共存 |
