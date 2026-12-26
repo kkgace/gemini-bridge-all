@@ -1,0 +1,16 @@
+[Unit]
+Description=Gemini Bridge joint serve/tunnel health supervisor
+After=network-online.target gemini-bridge-serve.service gemini-bridge-tunnel.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=__GEMINI_BRIDGE_BIN__ health --supervise --port __PORT__ --origin __ORIGIN__ --ssh-host __SSH_HOST__ --log-file __HEALTH_LOG__ --status-file __HEALTH_STATUS__
+Environment=HOME=__HOME__
+Environment=LANG=en_US.UTF-8
+Environment=PATH=__PATH__
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

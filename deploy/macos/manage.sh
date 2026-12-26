@@ -4,8 +4,10 @@ set -euo pipefail
 UID_NUM="$(id -u)"
 SERVE_LABEL="com.local.gemini-bridge.serve"
 TUNNEL_LABEL="com.local.gemini-bridge.tunnel"
+HEALTH_LABEL="com.local.gemini-bridge.health"
 SERVE_PLIST="$HOME/Library/LaunchAgents/$SERVE_LABEL.plist"
 TUNNEL_PLIST="$HOME/Library/LaunchAgents/$TUNNEL_LABEL.plist"
+HEALTH_PLIST="$HOME/Library/LaunchAgents/$HEALTH_LABEL.plist"
 
 usage() {
     cat <<'EOF'
@@ -24,30 +26,34 @@ EOF
 cmd="${1:-}"
 case "$cmd" in
     status)
-        launchctl list | grep -E "PID|$SERVE_LABEL|$TUNNEL_LABEL" || echo "No Gemini Bridge LaunchAgents loaded."
+        launchctl list | grep -E "PID|$SERVE_LABEL|$TUNNEL_LABEL|$HEALTH_LABEL" || echo "No Gemini Bridge LaunchAgents loaded."
         echo "--- Local listeners ---"
         lsof -nP -iTCP:47645-47655 -sTCP:LISTEN 2>/dev/null || echo "No local listeners on 47645-47655."
         ;;
     logs)
-        tail -n 30 -f "$HOME/Library/Logs/gemini-bridge-serve.err.log" "$HOME/Library/Logs/gemini-bridge-tunnel.err.log"
+        tail -n 30 -f "$HOME/Library/Logs/gemini-bridge-serve.err.log" "$HOME/Library/Logs/gemini-bridge-tunnel.log" "$HOME/Library/Logs/gemini-bridge-health.log"
         ;;
     start)
         launchctl bootstrap "gui/$UID_NUM" "$SERVE_PLIST"
         launchctl bootstrap "gui/$UID_NUM" "$TUNNEL_PLIST"
+        launchctl bootstrap "gui/$UID_NUM" "$HEALTH_PLIST"
         sleep 2
         launchctl list | grep "com.local.gemini-bridge" || true
         ;;
     stop)
+        launchctl bootout "gui/$UID_NUM/$HEALTH_LABEL" 2>/dev/null || true
         launchctl bootout "gui/$UID_NUM/$TUNNEL_LABEL" 2>/dev/null || true
         launchctl bootout "gui/$UID_NUM/$SERVE_LABEL" 2>/dev/null || true
-        echo "Stopped $SERVE_LABEL and $TUNNEL_LABEL."
+        echo "Stopped $SERVE_LABEL, $TUNNEL_LABEL, and $HEALTH_LABEL."
         ;;
     restart)
+        launchctl bootout "gui/$UID_NUM/$HEALTH_LABEL" 2>/dev/null || true
         launchctl bootout "gui/$UID_NUM/$TUNNEL_LABEL" 2>/dev/null || true
         launchctl bootout "gui/$UID_NUM/$SERVE_LABEL" 2>/dev/null || true
         sleep 1
         launchctl bootstrap "gui/$UID_NUM" "$SERVE_PLIST"
         launchctl bootstrap "gui/$UID_NUM" "$TUNNEL_PLIST"
+        launchctl bootstrap "gui/$UID_NUM" "$HEALTH_PLIST"
         sleep 3
         launchctl list | grep "com.local.gemini-bridge" || true
         ;;

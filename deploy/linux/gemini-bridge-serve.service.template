@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=__GEMINI_BRIDGE_BIN__ serve --port __PORT__ --origin __ORIGIN__
+ExecStart=__GEMINI_BRIDGE_BIN__ serve --port __PORT__ --origin __ORIGIN__ --ssh-host __SSH_HOST__
 Environment=HOME=__HOME__
 Environment=LANG=en_US.UTF-8
 Environment=PATH=__PATH__

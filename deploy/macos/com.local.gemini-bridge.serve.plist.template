@@ -12,6 +12,8 @@
         <string>__PORT__</string>
         <string>--origin</string>
         <string>__ORIGIN__</string>
+        <string>--ssh-host</string>
+        <string>__SSH_HOST__</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>

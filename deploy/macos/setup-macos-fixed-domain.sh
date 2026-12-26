@@ -58,6 +58,7 @@ done
 [[ "$ORIGIN" == https://* ]] || { echo "--origin must start with https:// (got: $ORIGIN)" >&2; exit 1; }
 [[ -n "$SSH_HOST" ]] || { echo "Missing required --ssh-host." >&2; usage >&2; exit 1; }
 [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "--port must be a number (got: $PORT)" >&2; exit 1; }
+(( PORT >= 1024 && PORT <= 65535 )) || { echo "--port must be between 1024 and 65535 (got: $PORT)" >&2; exit 1; }
 
 if [[ -n "$PROJECT_DIR" && ! -d "$PROJECT_DIR" ]]; then
     echo "Project directory does not exist: $PROJECT_DIR" >&2
@@ -83,6 +84,13 @@ BOOTSTRAP_RC=$?
 set -e
 
 GEMINI_BRIDGE_BIN="$INSTALL_DIR/venv/bin/gemini-bridge"
+if [[ -x "$INSTALL_DIR/venv/bin/python" ]]; then
+    "$INSTALL_DIR/venv/bin/python" - "$PORT" "$SSH_HOST" <<'PY'
+import sys
+from gemini_bridge.fixed_domain import require_forward_port
+require_forward_port(int(sys.argv[1]), sys.argv[2])
+PY
+fi
 if ((BOOTSTRAP_RC != 0)); then
     if [[ -x "$GEMINI_BRIDGE_BIN" && -f "$CHROME_HOST_MANIFEST" ]]; then
         warn "bootstrap.sh exited with $BOOTSTRAP_RC (commonly caused by macOS TCC on Microsoft Edge folder); Chrome host and CLI are ready, continuing."
@@ -116,18 +124,20 @@ mkdir -p "$LAUNCH_AGENTS_DIR" "$LOGS_DIR"
 
 SERVE_PLIST="$LAUNCH_AGENTS_DIR/com.local.gemini-bridge.serve.plist"
 TUNNEL_PLIST="$LAUNCH_AGENTS_DIR/com.local.gemini-bridge.tunnel.plist"
+HEALTH_PLIST="$LAUNCH_AGENTS_DIR/com.local.gemini-bridge.health.plist"
 
 DEFAULT_PATH="$BIN_DIR:$HOME/.npm-global/bin:/opt/homebrew/opt/python@3.12/libexec/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 python3 - "$SCRIPT_DIR/com.local.gemini-bridge.serve.plist.template" "$SERVE_PLIST" \
-    "$GEMINI_BRIDGE_BIN" "$PORT" "$ORIGIN" "$HOME" "$DEFAULT_PATH" <<'PY'
+    "$GEMINI_BRIDGE_BIN" "$PORT" "$ORIGIN" "$SSH_HOST" "$HOME" "$DEFAULT_PATH" <<'PY'
 import pathlib, sys
-src, dst, bin_path, port, origin, home, path_env = sys.argv[1:8]
+src, dst, bin_path, port, origin, ssh_host, home, path_env = sys.argv[1:9]
 text = pathlib.Path(src).read_text(encoding="utf-8")
 for k, v in (
     ("__GEMINI_BRIDGE_BIN__", bin_path),
     ("__PORT__", port),
     ("__ORIGIN__", origin),
+    ("__SSH_HOST__", ssh_host),
     ("__HOME__", home),
     ("__PATH__", path_env),
 ):
@@ -136,26 +146,47 @@ pathlib.Path(dst).write_text(text, encoding="utf-8")
 PY
 
 python3 - "$SCRIPT_DIR/com.local.gemini-bridge.tunnel.plist.template" "$TUNNEL_PLIST" \
-    "$SSH_HOST" "$HOME" <<'PY'
+    "$GEMINI_BRIDGE_BIN" "$SSH_HOST" "$HOME" "$DEFAULT_PATH" <<'PY'
 import pathlib, sys
-src, dst, ssh_host, home = sys.argv[1:5]
+src, dst, bin_path, ssh_host, home, path_env = sys.argv[1:7]
 text = pathlib.Path(src).read_text(encoding="utf-8")
 for k, v in (
+    ("__GEMINI_BRIDGE_BIN__", bin_path),
     ("__SSH_HOST__", ssh_host),
     ("__HOME__", home),
+    ("__PATH__", path_env),
 ):
     text = text.replace(k, v)
 pathlib.Path(dst).write_text(text, encoding="utf-8")
 PY
 
-plutil -lint "$SERVE_PLIST" "$TUNNEL_PLIST"
+python3 - "$SCRIPT_DIR/com.local.gemini-bridge.health.plist.template" "$HEALTH_PLIST" \
+    "$GEMINI_BRIDGE_BIN" "$PORT" "$ORIGIN" "$SSH_HOST" "$HOME" "$DEFAULT_PATH" <<'PY'
+import pathlib, sys
+src, dst, bin_path, port, origin, ssh_host, home, path_env = sys.argv[1:9]
+text = pathlib.Path(src).read_text(encoding="utf-8")
+for k, v in (
+    ("__GEMINI_BRIDGE_BIN__", bin_path),
+    ("__PORT__", port),
+    ("__ORIGIN__", origin),
+    ("__SSH_HOST__", ssh_host),
+    ("__HOME__", home),
+    ("__PATH__", path_env),
+):
+    text = text.replace(k, v)
+pathlib.Path(dst).write_text(text, encoding="utf-8")
+PY
+
+plutil -lint "$SERVE_PLIST" "$TUNNEL_PLIST" "$HEALTH_PLIST"
 
 # 5. Bootstrap LaunchAgents
 UID_NUM="$(id -u)"
+launchctl bootout "gui/$UID_NUM/com.local.gemini-bridge.health" 2>/dev/null || true
 launchctl bootout "gui/$UID_NUM/com.local.gemini-bridge.tunnel" 2>/dev/null || true
 launchctl bootout "gui/$UID_NUM/com.local.gemini-bridge.serve" 2>/dev/null || true
 launchctl bootstrap "gui/$UID_NUM" "$SERVE_PLIST"
 launchctl bootstrap "gui/$UID_NUM" "$TUNNEL_PLIST"
+launchctl bootstrap "gui/$UID_NUM" "$HEALTH_PLIST"
 
 sleep 3
 log "Current LaunchAgent status:"

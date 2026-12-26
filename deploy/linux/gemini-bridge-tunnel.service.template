@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/ssh -N -T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes __SSH_HOST__
+ExecStart=__GEMINI_BRIDGE_BIN__ ssh-tunnel --ssh-host __SSH_HOST__ --log-file __TUNNEL_LOG__
 Restart=always
 RestartSec=5
 
