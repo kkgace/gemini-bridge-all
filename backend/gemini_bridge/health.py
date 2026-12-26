@@ -154,24 +154,34 @@ def list_processes():
         return []
 
 
-def _cmdline(row):
-    return (row.get("cmdline") or "").lower()
+def normalize_cmdline(cmd):
+    """Treat quoted Windows argv tokens the same as unquoted ones."""
+    text = (cmd or "").replace('"', " ").replace("'", " ")
+    return " ".join(text.lower().split())
+
+
+def _has_flag(cmd, flag):
+    token = flag.lower()
+    padded = f" {cmd} "
+    return f" {token} " in padded or f" {token}=" in padded
 
 
 def find_serve_pids(processes, port):
     port_token = str(port)
     found = []
     for row in processes:
-        cmd = _cmdline(row)
+        cmd = normalize_cmdline(row.get("cmdline") or "")
         name = (row.get("name") or "").lower()
         if "health --supervise" in cmd or "ssh-tunnel" in cmd:
             continue
         serve_like = (
-            ("gemini_bridge.cli" in cmd and " serve" in f" {cmd}")
-            or ("gemini-bridge" in cmd and " serve" in f" {cmd}")
-            or (name in {"gemini-bridge.exe", "gemini-bridge"} and " serve" in f" {cmd}")
+            ("gemini_bridge.cli" in cmd and " serve " in f" {cmd} ")
+            or ("gemini-bridge" in cmd and " serve " in f" {cmd} ")
+            or (name in {"gemini-bridge.exe", "gemini-bridge"} and " serve " in f" {cmd} ")
         )
-        if serve_like and (f"--port {port_token}" in cmd or f"--port={port_token}" in cmd or port_token in cmd):
+        if serve_like and (
+            f"--port {port_token}" in cmd or f"--port={port_token}" in cmd or port_token in cmd
+        ):
             found.append(row["pid"])
     return found
 
@@ -180,7 +190,7 @@ def find_tunnel_pids(processes, ssh_host):
     host = (ssh_host or "").lower()
     found = []
     for row in processes:
-        cmd = _cmdline(row)
+        cmd = normalize_cmdline(row.get("cmdline") or "")
         name = (row.get("name") or "").lower()
         if "ssh-tunnel" in cmd and (not host or host in cmd):
             found.append(row["pid"])
@@ -188,7 +198,7 @@ def find_tunnel_pids(processes, ssh_host):
         ssh_like = name in {"ssh", "ssh.exe"} or cmd.startswith("ssh ") or "\\ssh.exe" in cmd or "/ssh" in cmd
         if not ssh_like:
             continue
-        if " -n " not in f" {cmd} " and " -n" not in cmd:
+        if not _has_flag(cmd, "-n"):
             continue
         if host and host not in cmd:
             continue
