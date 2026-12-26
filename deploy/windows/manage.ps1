@@ -29,12 +29,18 @@ Commands:
 '@ | Write-Host
 }
 
+function Get-NormalizedCommandLine([string]$CommandLine) {
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return '' }
+    return (($CommandLine -replace '["'']', ' ') -replace '\s+', ' ').Trim()
+}
+
 function Get-BridgeLoopProcesses {
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-        ($_.CommandLine -match 'run-serve-loop\.ps1|run-tunnel-loop\.ps1|run-health-loop\.ps1|run-bridge-loop\.py') -or
-        ($_.Name -eq 'gemini-bridge.exe' -and $_.CommandLine -match '\b(serve|health|ssh-tunnel)\b') -or
-        ($_.Name -match '^pythonw?\.exe$' -and $_.CommandLine -match 'gemini_bridge\.cli\s+(serve|health|ssh-tunnel)') -or
-        ($_.Name -eq 'ssh.exe' -and $_.CommandLine -match '\s-N\s' -and $_.CommandLine -match '\s-T(\s|$)')
+        $cmd = Get-NormalizedCommandLine $_.CommandLine
+        ($cmd -match 'run-serve-loop\.ps1|run-tunnel-loop\.ps1|run-health-loop\.ps1|run-bridge-loop\.py') -or
+        ($_.Name -eq 'gemini-bridge.exe' -and $cmd -match '\b(serve|health|ssh-tunnel)\b') -or
+        ($_.Name -match '^pythonw?\.exe$' -and $cmd -match 'gemini_bridge\.cli\s+(serve|health|ssh-tunnel)') -or
+        ($_.Name -eq 'ssh.exe' -and $cmd -match '(^|\s)-N(\s|$)' -and $cmd -match '(^|\s)-T(\s|$)')
     }
 }
 
